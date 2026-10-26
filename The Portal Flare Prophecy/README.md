@@ -1,13 +1,32 @@
 # The Portal Flare Prophecy
 
-Train a model to predict taxi `total_amount` from the provided trip records.
+Predict taxi trip `total_amount` from trip records using fare rules, trip context, and residual machine-learning models.
 
-## Run
+## Current recommendation
 
-From this directory, run `python train_model.py --validate` to score a deterministic 80/20 holdout. Run `python train_model.py` to train a five-fold ensemble and write `submission.csv` with the required `id,total_amount` columns.
+Model 5 is the team-designated model. Its fare-physics baseline and residual ensemble are described in [the Model 5 guide](models/train_model5.md), and its saved predictions are in [`results/submission_model5.csv`](results/submission_model5.csv). Model 6 and Model 7 report their own ten-fold OOF scores, but compare numeric results only when target rows and validation procedures match.
 
-The model uses a PyTorch tabular network with categorical embeddings, trip and timestamp features, and an estimate of the unknown fare component. It adds the recorded tips, tolls, and surcharges back after predicting that component. Missing charge values are treated as zero in that sum and are also marked as missing features. Numeric inputs are median-imputed, clipped to training quantiles, and standardized.
+## Inputs and run command
 
-## Validation
+Place `train.csv` and `test.csv` in `data/`. The files are local inputs and are not part of the GitHub publication. From the project folder, run:
 
-On the deterministic 80/20 split (1,600 validation rows), the mean-only baseline scored RMSE **28.34** and the model scored RMSE **9.34**. The raw records contain negative trip durations and extreme target outliers, so the score includes those records without filtering them out.
+```powershell
+python models/train_model5.py
+```
+
+Each script reads the project `data/` folder and writes its prediction file under `results/`.
+The scripts use NumPy, pandas, and scikit-learn; Model 1 also uses PyTorch, while Models 2 and 4–7 use LightGBM, XGBoost, or CatBoost components.
+
+## Models and results
+
+| Model | Script | Guide | Submission |
+|---|---|---|---|
+| 1 | [`models/train_model1.py`](models/train_model1.py) | [Detailed explanation](models/train_model1.md) | [`results/submission_model1.csv`](results/submission_model1.csv) |
+| 2 | [`models/train_model2.py`](models/train_model2.py) | [Detailed explanation](models/train_model2.md) | [`results/submission_model2.csv`](results/submission_model2.csv) |
+| 3 | [`models/train_model3.py`](models/train_model3.py) | [Detailed explanation](models/train_model3.md) | [`results/submission_model3.csv`](results/submission_model3.csv) |
+| 4 | [`models/train_model4.py`](models/train_model4.py) | [Detailed explanation](models/train_model4.md) | [`results/submission_model4.csv`](results/submission_model4.csv) |
+| 5 | [`models/train_model5.py`](models/train_model5.py) | [Detailed explanation](models/train_model5.md) | [`results/submission_model5.csv`](results/submission_model5.csv) |
+| 6 | [`models/train_model6.py`](models/train_model6.py) | [Detailed explanation](models/train_model6.md) | [`results/submission_model6.csv`](results/submission_model6.csv) |
+| 7 | [`models/train_model7.py`](models/train_model7.py) | [Detailed explanation](models/train_model7.md) | [`results/submission_model7.csv`](results/submission_model7.csv) |
+
+Model 3 also writes optional blend and rate-interaction variants with explicit `submission_model3_...` filenames.

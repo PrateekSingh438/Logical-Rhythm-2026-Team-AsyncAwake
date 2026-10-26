@@ -1,2 +1,11 @@
-/The Portal Flare Prophecy/sample_submission.csv
-/The Portal Flare Prophecy/submission.csv
+# Input datasets stay local; only model code, guides, and submissions are published.
+**/data/
+
+# Local environments and generated training logs.
+**/.venv/
+**/catboost_info/
+**/__pycache__/
+**/*.py[cod]
+
+# Separate workspace project, outside this model-and-submission repository.
+/The Leaf Restoration Ritual/

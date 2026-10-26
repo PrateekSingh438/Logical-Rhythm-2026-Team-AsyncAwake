@@ -1,11 +1,12 @@
 """Train a small neural tabular model and write the taxi fare submission.
 
 Run from this directory with:
-    python train_model.py --validate
-    python train_model.py
+    python models/train_model1.py --validate
+    python models/train_model1.py
 
 The first command reports a deterministic holdout RMSE. The second trains a
-five-fold ensemble and writes submission.csv next to the input data.
+three-seed ensemble using data/train.csv and data/test.csv, then writes
+results/submission_model1.csv.
 """
 
 from __future__ import annotations
@@ -21,7 +22,9 @@ from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+RESULTS = ROOT / "results"
 TARGET = "total_amount"
 COMPONENTS = [
     "tip_amount",
@@ -247,8 +250,8 @@ def fit_predict(
 
 
 def load_data() -> tuple[pd.DataFrame, pd.DataFrame]:
-    train = pd.read_csv(ROOT / "train.csv")
-    test = pd.read_csv(ROOT / "test.csv")
+    train = pd.read_csv(DATA / "train.csv")
+    test = pd.read_csv(DATA / "test.csv")
     return train, test
 
 
@@ -265,6 +268,39 @@ def prepare(train: pd.DataFrame, test: pd.DataFrame):
     return numeric, categorical, category_sizes, residual, known
 
 
+def apply_rate_specialists(
+    train: pd.DataFrame,
+    prediction_rows: pd.DataFrame,
+    residual: np.ndarray,
+    train_indices: np.ndarray,
+    residual_prediction: np.ndarray,
+) -> np.ndarray:
+    """Use rate-specific distance trends where the neural net has little data."""
+    adjusted = residual_prediction.copy()
+    rate_codes = pd.to_numeric(train["RatecodeID"], errors="coerce").to_numpy()
+    prediction_codes = pd.to_numeric(prediction_rows["RatecodeID"], errors="coerce").to_numpy()
+    distances = pd.to_numeric(train["trip_distance"], errors="coerce").fillna(0).clip(lower=0).to_numpy()
+    prediction_distances = (
+        pd.to_numeric(prediction_rows["trip_distance"], errors="coerce")
+        .fillna(0)
+        .clip(lower=0)
+        .to_numpy()
+    )
+
+    for code in (3, 4):
+        fit_rows = train_indices[rate_codes[train_indices] == code]
+        predict_positions = np.flatnonzero(prediction_codes == code)
+        if len(fit_rows) < 8 or len(predict_positions) == 0:
+            continue
+        design = np.column_stack([np.ones(len(fit_rows)), distances[fit_rows]])
+        coefficients = np.linalg.lstsq(design, residual[fit_rows], rcond=None)[0]
+        predict_design = np.column_stack(
+            [np.ones(len(predict_positions)), prediction_distances[predict_positions]]
+        )
+        adjusted[predict_positions] = predict_design @ coefficients
+    return adjusted
+
+
 def validate() -> None:
     train, test = load_data()
     numeric, categorical, category_sizes, residual, known = prepare(train, test)
@@ -274,64 +310,83 @@ def validate() -> None:
     rng.shuffle(indices)
     split = int(n_train * 0.8)
     fit_indices, valid_indices = indices[:split], indices[split:]
-    residual_pred = fit_predict(
-        numeric,
-        categorical,
-        category_sizes,
-        residual,
-        fit_indices,
-        valid_indices,
-        seed=2026,
-    )
-    prediction = residual_pred + known[valid_indices]
+    predictions = []
     actual = train[TARGET].to_numpy(dtype=float)[valid_indices]
-    rmse = float(np.sqrt(np.mean((prediction - actual) ** 2)))
-    baseline = float(np.sqrt(np.mean((actual.mean() - actual) ** 2)))
-    print(f"Holdout rows: {len(valid_indices)}")
-    print(f"Mean baseline RMSE: {baseline:.4f}")
-    print(f"Model RMSE: {rmse:.4f}")
-
-
-def train_submission(folds: int = 5) -> None:
-    train, test = load_data()
-    numeric, categorical, category_sizes, residual, known = prepare(train, test)
-    n_train = len(train)
-    rng = np.random.default_rng(2026)
-    indices = rng.permutation(n_train)
-    split_indices = np.array_split(indices, folds)
-    test_indices = np.arange(n_train, n_train + len(test))
-    fold_predictions = []
-
-    for fold, valid_indices in enumerate(split_indices, start=1):
-        fit_indices = np.setdiff1d(indices, valid_indices, assume_unique=False)
-        prediction = fit_predict(
+    for seed in (2026, 2027, 2028):
+        residual_pred = fit_predict(
             numeric,
             categorical,
             category_sizes,
             residual,
             fit_indices,
-            test_indices,
-            seed=2026 + fold,
+            valid_indices,
+            seed=seed,
         )
-        fold_predictions.append(prediction)
-        print(f"Completed fold {fold}/{folds}")
+        residual_pred = apply_rate_specialists(
+            train,
+            train.iloc[valid_indices],
+            residual,
+            fit_indices,
+            residual_pred,
+        )
+        prediction = residual_pred + known[valid_indices]
+        predictions.append(prediction)
+        print(f"Seed {seed} RMSE: {np.sqrt(np.mean((prediction - actual) ** 2)):.4f}")
+    prediction = np.mean(predictions, axis=0)
+    rmse = float(np.sqrt(np.mean((prediction - actual) ** 2)))
+    train_mean = float(train[TARGET].iloc[fit_indices].mean())
+    baseline = float(np.sqrt(np.mean((train_mean - actual) ** 2)))
+    print(f"Holdout rows: {len(valid_indices)}")
+    print(f"Mean baseline RMSE: {baseline:.4f}")
+    print(f"Model RMSE: {rmse:.4f}")
 
-    residual_prediction = np.mean(fold_predictions, axis=0)
+
+def train_submission(seeds: int = 3) -> None:
+    train, test = load_data()
+    numeric, categorical, category_sizes, residual, known = prepare(train, test)
+    n_train = len(train)
+    train_indices = np.arange(n_train)
+    test_indices = np.arange(n_train, n_train + len(test))
+    seed_predictions = []
+
+    for offset in range(seeds):
+        seed = 2026 + offset
+        prediction = fit_predict(
+            numeric,
+            categorical,
+            category_sizes,
+            residual,
+            train_indices,
+            test_indices,
+            seed=seed,
+        )
+        prediction = apply_rate_specialists(
+            train,
+            test,
+            residual,
+            train_indices,
+            prediction,
+        )
+        seed_predictions.append(prediction)
+        print(f"Completed seed {offset + 1}/{seeds}")
+
+    residual_prediction = np.mean(seed_predictions, axis=0)
     total_prediction = residual_prediction + test[COMPONENTS].fillna(0).sum(axis=1).to_numpy(dtype=float)
     output = pd.DataFrame({"id": test["id"], TARGET: total_prediction})
-    output.to_csv(ROOT / "submission.csv", index=False)
-    print(f"Wrote {len(output)} predictions to {ROOT / 'submission.csv'}")
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    output.to_csv(RESULTS / "submission_model1.csv", index=False)
+    print(f"Wrote {len(output)} predictions to {RESULTS / 'submission_model1.csv'}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--validate", action="store_true", help="score a deterministic 80/20 holdout")
-    parser.add_argument("--folds", type=int, default=5, help="number of folds for the submission ensemble")
+    parser.add_argument("--seeds", type=int, default=3, help="number of model seeds in the submission ensemble")
     args = parser.parse_args()
     if args.validate:
         validate()
     else:
-        train_submission(folds=max(2, args.folds))
+        train_submission(seeds=max(1, args.seeds))
 
 
 if __name__ == "__main__":
